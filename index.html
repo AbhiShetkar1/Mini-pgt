@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 2D LiDAR Wall Mapper</title><style>
+:root{color-scheme:dark;--bg:#07111d;--panel:#122238;--line:#294057;--muted:#92a9bd;--cyan:#42d9e8;--green:#6be6a6;--amber:#ffc36e}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% -25%,#1a3853,transparent 60%),var(--bg);color:#eaf4fc;font:15px system-ui,Arial}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:20px 24px}h1{margin:0;font-size:clamp(22px,4vw,30px)}.sub{color:var(--muted);font-size:13px;margin-top:4px}
+.status{border:1px solid var(--line);border-radius:30px;padding:8px 12px;color:var(--muted);font-size:12px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff6868;margin-right:7px}
+main{max-width:1500px;margin:auto;padding:0 22px 25px;display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,.8fr);gap:16px}.panel{background:linear-gradient(145deg,#13263b,#0c1928);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0}
+h2{font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:#b8ccde;margin:0 0 12px}canvas{width:100%;aspect-ratio:1;display:block;background:#081625;border-radius:10px}#xyPlot{aspect-ratio:16/9;max-height:620px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin:10px 2px}.key{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}.stat{background:#091726;border:1px solid #223950;border-radius:11px;padding:12px}.stat small{color:var(--muted);font-size:11px;text-transform:uppercase}.stat strong{display:block;font-size:24px;margin-top:5px;font-variant-numeric:tabular-nums}.unit{font-size:11px;color:var(--muted)}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:13px}button,input{font:inherit;border:1px solid var(--line);border-radius:9px;background:#091726;color:#eaf4fc;padding:10px 12px}button{cursor:pointer}button.primary{background:#087e91;border-color:#159caf}button:hover{filter:brightness(1.13)}
+label{display:block;color:var(--muted);font-size:12px;margin:13px 0 5px}input{width:100%}.note{font-size:12px;color:var(--muted);line-height:1.55;margin-top:12px}
+.progress{height:7px;background:#20364b;border-radius:8px;overflow:hidden;margin-top:10px}.bar{height:100%;width:0;background:var(--cyan)}
+.tablewrap{max-height:210px;overflow:auto;margin-top:12px}table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:right;padding:7px 4px;border-bottom:1px solid #20364b}td:first-child,th:first-child{text-align:left}th{color:var(--muted);position:sticky;top:0;background:#13263b}
+footer{text-align:center;color:#71879b;font-size:11px;padding:0 15px 20px}@media(max-width:850px){main{grid-template-columns:1fr;padding:0 11px 20px}header{padding:16px 13px}.panel{padding:12px}}
+</style></head><body>
+<header><div><h1>ESP32 2D LiDAR Wall Mapper</h1><div class="sub">VL53L0X distance sensing · rotating scan · live 2D room outline</div></div><div class="status"><span class="dot" id="dot"></span><span id="status">Connecting to laptop server…</span></div></header>
+<main><section class="panel"><h2>360° radar / wall map</h2><canvas id="radar" width="900" height="900"></canvas>
+<div class="legend"><span><i class="key" style="background:#6be6a6"></i>Measured wall returns</span><span><i class="key" style="background:#ffc36e"></i>Latest measurement</span><span><i class="key" style="background:#42d9e8"></i>Sensor position</span></div>
+<div class="progress"><div class="bar" id="progress"></div></div><div class="controls"><button class="primary" id="refresh">Reconnect</button><button id="clear">Clear map</button><button id="demo">Demo: off</button></div>
+<div class="note">The map joins nearby scan points into wall-like segments. Large gaps break the line so separate objects are not incorrectly joined. This is a 2D planar scan.</div></section>
+<aside class="panel"><h2>Latest detected point</h2><div class="stats">
+<div class="stat"><small>Scan angle</small><strong id="angle">— <span class="unit">deg</span></strong></div><div class="stat"><small>Distance</small><strong id="distance">— <span class="unit">cm</span></strong></div>
+<div class="stat"><small>X position</small><strong id="x">— <span class="unit">cm</span></strong></div><div class="stat"><small>Y position</small><strong id="y">— <span class="unit">cm</span></strong></div></div>
+<label for="range">Radar display range (cm)</label><input id="range" type="number" min="10" max="180" value="180">
+<label for="gap">Wall connection threshold (cm)</label><input id="gap" type="number" min="2" max="100" value="22">
+<h2 style="margin-top:20px">Recent measurements</h2><div class="tablewrap"><table><thead><tr><th>Angle</th><th>Distance</th><th>X</th><th>Y</th></tr></thead><tbody id="rows"><tr><td colspan="4" style="text-align:center;color:#92a9bd">Waiting for ESP32 data…</td></tr></tbody></table></div>
+<div class="note"><b>Coordinate convention:</b> 0° points right (+X); angles increase counter-clockwise. Values are in centimetres.</div></aside></main><section class="panel" style="max-width:1456px;margin:0 auto 18px;width:calc(100% - 44px)"><h2>X–Y coordinate plot</h2><canvas id="xyPlot" width="1200" height="675"></canvas><div class="legend"><span><i class="key" style="background:#6be6a6"></i>Scanned X/Y points</span><span><i class="key" style="background:#ffc36e"></i>Latest point</span><span><i class="key" style="background:#42d9e8"></i>Sensor origin (0, 0)</span></div><div class="note">This Cartesian plot uses the same scan readings as the radar. X is horizontal and Y is vertical; all coordinates are in centimetres. The plot range follows the radar display range.</div></section><footer>ESP32 + VL53L0X + rotating stepper motor · Laptop-hosted local dashboard</footer>
+<script>
+const c=document.querySelector('#radar'),g=c.getContext('2d'),xyCanvas=document.querySelector('#xyPlot'),xyCtx=xyCanvas.getContext('2d'),$=id=>document.getElementById(id);
+let samples=new Map(),latest=null,demo=false,demoTimer=null,pollTimer=null,deg=0;
+const lim=()=>Math.max(10,Math.min(180,Number($('range').value)||180));
+const xy=p=>{let a=p.angle*Math.PI/180;return [p.distance*Math.cos(a),p.distance*Math.sin(a)]};
+function draw(){drawXY();let W=c.width,cx=W/2,cy=W/2,R=W*.43,max=lim();g.clearRect(0,0,W,W);g.fillStyle='#081625';g.fillRect(0,0,W,W);g.strokeStyle='#29445d';g.lineWidth=1;
+for(let n=1;n<=5;n++){let rr=R*n/5;g.beginPath();g.arc(cx,cy,rr,0,Math.PI*2);g.stroke();g.fillStyle='#8ca5ba';g.font='13px system-ui';g.fillText(Math.round(max*n/5)+' cm',cx+7,cy-rr+15)}
+for(let a=0;a<360;a+=30){let r=a*Math.PI/180;g.beginPath();g.moveTo(cx,cy);g.lineTo(cx+Math.cos(r)*R,cy-Math.sin(r)*R);g.stroke();g.fillStyle='#8ca5ba';g.fillText(a+'°',cx+Math.cos(r)*(R+23)-10,cy-Math.sin(r)*(R+23)+4)}
+let arr=[...samples.values()].filter(p=>p.distance>0&&p.distance<=max).sort((a,b)=>a.angle-b.angle),join=Math.max(Number($('gap').value)||22,max*.025);
+g.strokeStyle='#6be6a6';g.lineWidth=3;g.lineJoin='round';g.beginPath();let active=false;
+for(let i=0;i<arr.length;i++){let p=arr[i],v=xy(p),px=cx+v[0]/max*R,py=cy-v[1]/max*R;if(!active){g.moveTo(px,py);active=true}
+if(i<arr.length-1){let q=arr[i+1],w=xy(q),gap=Math.hypot(v[0]-w[0],v[1]-w[1]);if(Math.abs(p.distance-q.distance)<join*1.7&&gap<join){g.lineTo(cx+w[0]/max*R,cy-w[1]/max*R)}else active=false}}g.stroke();
+for(let p of arr){let v=xy(p);g.fillStyle='#6be6a6';g.beginPath();g.arc(cx+v[0]/max*R,cy-v[1]/max*R,3.5,0,Math.PI*2);g.fill()}
+if(latest&&latest.distance<=max){let v=xy(latest),px=cx+v[0]/max*R,py=cy-v[1]/max*R;g.strokeStyle='#ffc36e';g.lineWidth=2;g.beginPath();g.moveTo(cx,cy);g.lineTo(px,py);g.stroke();g.fillStyle='#ffc36e';g.beginPath();g.arc(px,py,7,0,Math.PI*2);g.fill()}
+g.fillStyle='#42d9e8';g.beginPath();g.arc(cx,cy,7,0,Math.PI*2);g.fill();$('progress').style.width=(samples.size/720*100)+'%'}
+
+function drawXY(){
+ const W=xyCanvas.width,H=xyCanvas.height,cx=W/2,cy=H/2,scale=Math.min(W,H)*.43/maxPlot(),max=maxPlot();
+ xyCtx.clearRect(0,0,W,H);xyCtx.fillStyle='#081625';xyCtx.fillRect(0,0,W,H);
+ xyCtx.strokeStyle='#29445d';xyCtx.lineWidth=1;xyCtx.font='13px system-ui';xyCtx.fillStyle='#8ca5ba';
+ for(let n=-4;n<=4;n++){let x=cx+n*max/4*scale,y=cy-n*max/4*scale;xyCtx.beginPath();xyCtx.moveTo(x,0);xyCtx.lineTo(x,H);xyCtx.stroke();xyCtx.beginPath();xyCtx.moveTo(0,y);xyCtx.lineTo(W,y);xyCtx.stroke();if(n!==0){xyCtx.fillText((n*max/4).toFixed(0),x+5,cy+17);xyCtx.fillText((n*max/4).toFixed(0),cx+7,y-5)}}
+ xyCtx.strokeStyle='#7890a5';xyCtx.lineWidth=2;xyCtx.beginPath();xyCtx.moveTo(0,cy);xyCtx.lineTo(W,cy);xyCtx.moveTo(cx,0);xyCtx.lineTo(cx,H);xyCtx.stroke();xyCtx.fillStyle='#b8ccde';xyCtx.fillText('X (cm)',W-65,cy-12);xyCtx.fillText('Y (cm)',cx+10,20);
+ const pts=[...samples.values()].filter(p=>p.distance>0&&p.distance<=max).sort((a,b)=>a.angle-b.angle);
+ xyCtx.fillStyle='#6be6a6';for(const p of pts){const [x,y]=xy(p);xyCtx.beginPath();xyCtx.arc(cx+x*scale,cy-y*scale,4,0,Math.PI*2);xyCtx.fill()}
+ if(latest&&latest.distance<=max){const [x,y]=xy(latest);xyCtx.fillStyle='#ffc36e';xyCtx.beginPath();xyCtx.arc(cx+x*scale,cy-y*scale,7,0,Math.PI*2);xyCtx.fill()}
+ xyCtx.fillStyle='#42d9e8';xyCtx.beginPath();xyCtx.arc(cx,cy,7,0,Math.PI*2);xyCtx.fill();
+}
+function maxPlot(){return lim()}
+function add(p,table=true){let a=Number(p.angle),d=Number(p.distance);if(!Number.isFinite(a)||!Number.isFinite(d)||d<=0)return;a=((a%360)+360)%360;let item={angle:Math.round(a*2)/2,distance:d};samples.set(item.angle,item);latest=item;let [x,y]=xy(item);
+$('angle').innerHTML=item.angle.toFixed(1)+' <span class="unit">deg</span>';$('distance').innerHTML=d.toFixed(1)+' <span class="unit">cm</span>';$('x').innerHTML=x.toFixed(1)+' <span class="unit">cm</span>';$('y').innerHTML=y.toFixed(1)+' <span class="unit">cm</span>';
+if(table){let tr=document.createElement('tr');tr.innerHTML=`<td>${item.angle.toFixed(1)}°</td><td>${d.toFixed(1)}</td><td>${x.toFixed(1)}</td><td>${y.toFixed(1)}</td>`;$('rows').prepend(tr);while($('rows').children.length>10)$('rows').lastChild.remove()}draw()}
+function status(ok,msg){$('status').textContent=msg;$('dot').style.background=ok?'#6be6a6':'#ff6868'}
+async function poll(){try{let r=await fetch('/api/scan',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);let j=await r.json();status(true,'Laptop server online');for(let p of (j.scan||[]))samples.set(Number(p.angle),{angle:Number(p.angle),distance:Number(p.distance)});if(j.latest&&j.latest.angle!==null){latest={angle:Number(j.latest.angle),distance:Number(j.latest.distance)};let [x,y]=xy(latest);$('angle').innerHTML=latest.angle.toFixed(1)+' <span class="unit">deg</span>';$('distance').innerHTML=latest.distance.toFixed(1)+' <span class="unit">cm</span>';$('x').innerHTML=x.toFixed(1)+' <span class="unit">cm</span>';$('y').innerHTML=y.toFixed(1)+' <span class="unit">cm</span>'}draw()}catch(e){status(false,'Start the laptop server: python app.py')}}
+function startPoll(){if(pollTimer)clearInterval(pollTimer);poll();pollTimer=setInterval(poll,250)}
+$('refresh').onclick=startPoll;$('range').oninput=draw;$('gap').oninput=draw;
+$('clear').onclick=async()=>{samples.clear();latest=null;$('rows').innerHTML='<tr><td colspan="4" style="text-align:center">Map cleared</td></tr>';['angle','distance','x','y'].forEach((id,i)=>$(id).innerHTML='— <span class="unit">'+['deg','cm','cm','cm'][i]+'</span>');try{await fetch('/api/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})}catch{}draw()};
+$('demo').onclick=()=>{demo=!demo;$('demo').textContent='Demo: '+(demo?'on':'off');if(demo){if(pollTimer)clearInterval(pollTimer);status(true,'Demo mode · simulated room');let wall=a=>{let walls=[[20,75,145],[105,165,205],[195,245,115],[280,330,175]],w=walls.find(v=>a>=v[0]&&a<=v[1]);return w?w[2]+4*Math.sin(a*.4):0};demoTimer=setInterval(()=>{deg=(deg+1)%360;let d=wall(deg);if(d)add({angle:deg,distance:d})},24)}else{clearInterval(demoTimer);startPoll()}};draw();startPoll();
+</script></body></html>
